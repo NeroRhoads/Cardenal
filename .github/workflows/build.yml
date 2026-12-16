@@ -1,0 +1,107 @@
+name: Compilar Cardenal
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version de SpamBlocker, p. ej. v5.21 (vacio = la mas reciente)"
+        required: false
+        default: ""
+  schedule:
+    # Todos los dias a las 7:19 a. m. hora de Mexico (13:19 UTC)
+    - cron: "19 13 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    outputs:
+      compilar: ${{ steps.r.outputs.compilar }}
+      version: ${{ steps.r.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PEDIDA: ${{ github.event.inputs.version }}
+        run: |
+          if [ -n "$PEDIDA" ]; then
+            VER="$PEDIDA"
+          else
+            VER=$(gh api repos/aj3423/SpamBlocker/releases/latest --jq .tag_name)
+          fi
+          ANTERIOR=$(cat ultima-version.txt 2>/dev/null || echo ninguna)
+          echo "SpamBlocker: $VER | ultima compilada: $ANTERIOR"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$VER" != "$ANTERIOR" ]; then
+            echo "compilar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "compilar=false" >> "$GITHUB_OUTPUT"
+            echo "Sin version nueva, no se compila."
+          fi
+
+  compilar:
+    needs: revisar
+    if: needs.revisar.outputs.compilar == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VER: ${{ needs.revisar.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bajar SpamBlocker
+        run: git clone --depth 1 --branch "$VER" https://github.com/aj3423/SpamBlocker.git original
+
+      - name: Convertir en Cardenal
+        run: python3 preparar.py original
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compilar y firmar (variante F-Droid, clave colibri)
+        working-directory: original
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: colibri
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/clave.p12"
+          export CARDENAL_KEYSTORE="$RUNNER_TEMP/clave.p12"
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleFdroidRelease
+          rm -f "$RUNNER_TEMP/clave.p12"
+
+      - name: Revisar el APK
+        run: |
+          find original/app/build/outputs/apk -name '*.apk' -exec ls -la {} \;
+          APK=$(find original/app/build/outputs/apk/fdroid/release -name '*.apk' | head -1)
+          if [ -z "$APK" ]; then echo "::error::No encontre el APK"; exit 1; fi
+          cp "$APK" Cardenal.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs Cardenal.apk | head -3
+          "$BT/aapt2" dump badging Cardenal.apk | head -2 || true
+
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${VER}-${{ github.run_number }}"
+          gh release create "$TAG" Cardenal.apk \
+            --title "Cardenal $VER (compilacion ${{ github.run_number }})" \
+            --notes "Basada en SpamBlocker $VER (variante F-Droid)."
+
+      - name: Guardar version compilada
+        run: |
+          echo "$VER" > ultima-version.txt
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add ultima-version.txt
+          git commit -m "Cardenal $VER" || echo "Sin cambios"
+          git push
