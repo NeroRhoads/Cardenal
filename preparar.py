@@ -50,6 +50,13 @@ def escribir(rel, texto):
     ruta.write_text(texto, encoding="utf-8")
 
 
+# 0. settings.gradle.kts: quitar el complemento foojay (solo descarga JDKs; el proyecto
+#    no lo usa y su version 1.0.0 no se encontro en Actions: primera compilacion 2026-12-16)
+cambiar("settings.gradle.kts",
+        r'plugins \{\s*id\("org\.gradle\.toolchains\.foojay-resolver-convention"\)[^\n]*\n\}\n?',
+        "", desc="complemento foojay")
+print("[0] complemento foojay quitado")
+
 # 1. ID de la app (variante F-Droid; el namespace se queda en spam.blocker)
 GRADLE = "app/build.gradle.kts"
 cambiar(GRADLE, r'(create\("fdroid"\)\s*\{[^}]*?applicationId = )"spam\.blocker"',
